@@ -5,6 +5,7 @@ from fastapi import FastAPI, HTTPException, Response
 from pydantic import BaseModel
 
 from llm_security_gateway.proxy import forward_chat
+from llm_security_gateway.security.injection import scan
 from llm_security_gateway.security.pii import redact
 
 app = FastAPI(title="LLM Security Gateway", version="0.1.0")
@@ -28,14 +29,34 @@ async def health() -> dict:
 
 @app.post("/v1/chat/completions")
 async def chat_completions(req: ChatRequest, response: Response) -> dict:
-    # Redact PII from every message before it leaves the gateway.
+    # 1. Block prompt injection. System messages come from the app, so only
+    #    user and assistant messages (which a client can fake) are scanned.
+    worst_score = 0.0
+    for message in req.messages:
+        if message.role == "system":
+            continue
+        result = scan(message.content)
+        worst_score = max(worst_score, result.score)
+        if result.blocked:
+            raise HTTPException(
+                status_code=403,
+                detail={
+                    "error": "prompt_injection_detected",
+                    "score": result.score,
+                    "matched_rules": result.matched_rules,
+                },
+            )
+    response.headers["X-Gateway-Injection-Score"] = str(worst_score)
+
+    # 2. Redact PII from every message before it leaves the gateway.
     pii_total = 0
     for message in req.messages:
-        result = redact(message.content)
-        message.content = result.text
-        pii_total += result.total
+        redaction = redact(message.content)
+        message.content = redaction.text
+        pii_total += redaction.total
     response.headers["X-Gateway-PII-Redacted"] = str(pii_total)
 
+    # 3. Forward the cleaned request to the LLM.
     payload = req.model_dump(exclude_none=True)
     payload["stream"] = False  # streaming comes in a later version
     try:
