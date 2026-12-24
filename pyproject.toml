@@ -1,10 +1,10 @@
 [project]
 name = "llm-security-gateway"
 version = "0.1.0"
-description = "Add your description here"
+description = "Security proxy for LLM apps: prompt injection detection, PII redaction, auth, rate limiting, and audit logging"
 readme = "README.md"
 authors = [
-    { name = "jericosb", email = "jericobaladhay.101@gmail.com" }
+    { name = "Jerico S. Baladhay", email = "jerico.baladhay208@gmail.com" }
 ]
 requires-python = ">=3.12"
 dependencies = [
