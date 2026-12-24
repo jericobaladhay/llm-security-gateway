@@ -1,8 +1,10 @@
 import time
+from pathlib import Path
 from typing import Literal
 
 import httpx
 from fastapi import Depends, FastAPI, HTTPException, Query, Response
+from fastapi.responses import HTMLResponse
 from pydantic import BaseModel
 
 from llm_security_gateway import audit
@@ -13,6 +15,8 @@ from llm_security_gateway.security.injection import scan
 from llm_security_gateway.security.pii import redact
 
 app = FastAPI(title="LLM Security Gateway", version="0.1.0")
+
+STATIC_DIR = Path(__file__).parent / "static"
 
 
 class Message(BaseModel):
@@ -115,3 +119,36 @@ async def audit_recent(
 ) -> list[dict]:
     """Return the calling client's most recent audit events."""
     return audit.recent_events(client, limit)
+
+
+@app.get("/v1/audit/stats")
+async def audit_stats(
+    hours: int = Query(24, ge=1, le=168),
+    client: str = Depends(require_api_key),
+) -> dict:
+    """Return traffic totals and hourly counts for the calling client."""
+    return audit.stats(client, hours)
+
+
+SECURITY_HEADERS = {
+    # Scripts may only load from this server, which blocks injected inline scripts.
+    "Content-Security-Policy": (
+        "default-src 'none'; script-src 'self'; style-src 'unsafe-inline'; "
+        "connect-src 'self'"
+    ),
+    "X-Content-Type-Options": "nosniff",
+    "X-Frame-Options": "DENY",
+}
+
+
+@app.get("/dashboard", response_class=HTMLResponse, include_in_schema=False)
+async def dashboard() -> HTMLResponse:
+    """Serve the dashboard page. It shows no data until a valid API key is entered."""
+    html = (STATIC_DIR / "dashboard.html").read_text(encoding="utf-8")
+    return HTMLResponse(html, headers=SECURITY_HEADERS)
+
+
+@app.get("/dashboard.js", include_in_schema=False)
+async def dashboard_js() -> Response:
+    script = (STATIC_DIR / "dashboard.js").read_text(encoding="utf-8")
+    return Response(script, media_type="text/javascript", headers=SECURITY_HEADERS)

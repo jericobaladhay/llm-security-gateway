@@ -126,3 +126,22 @@ def test_rate_limit_returns_429_and_is_audited(monkeypatch):
 
     events = client.get("/v1/audit/recent", headers=JUAN).json()
     assert events[0]["action"] == "rate_limited"
+
+
+def test_stats_endpoint_requires_key_and_returns_totals(monkeypatch):
+    fake_llm(monkeypatch)
+    client.post("/v1/chat/completions", json=chat_body("Hello"), headers=JUAN)
+
+    assert client.get("/v1/audit/stats").status_code == 401
+    stats = client.get("/v1/audit/stats", headers=JUAN).json()
+    assert stats["total_requests"] == 1
+    assert stats["allowed"] == 1
+
+
+def test_dashboard_is_served_with_security_headers():
+    resp = client.get("/dashboard")
+    assert resp.status_code == 200
+    assert "LLM Security Gateway" in resp.text
+    assert "script-src 'self'" in resp.headers["Content-Security-Policy"]
+    assert resp.headers["X-Frame-Options"] == "DENY"
+    assert client.get("/dashboard.js").status_code == 200

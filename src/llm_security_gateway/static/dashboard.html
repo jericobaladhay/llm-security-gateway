@@ -1,0 +1,111 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>LLM Security Gateway Dashboard</title>
+<style>
+  :root {
+    color-scheme: dark;
+    --page: #0b0b0b;
+    --surface: #191919;
+    --text-primary: #efefef;
+    --text-secondary: #9c9c9c;
+    --grid: #303030;
+    --axis: #474747;
+    --border: rgba(255, 255, 255, 0.10);
+    --series-allowed: #338ced;
+    --series-blocked: #e76624;
+    --critical: #dc3c3d;
+    font-family: system-ui, -apple-system, "Segoe UI", sans-serif;
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--page); color: var(--text-primary); }
+  main { max-width: 1100px; margin: 0 auto; padding: 32px 20px 48px; }
+  header { display: flex; flex-wrap: wrap; gap: 16px; align-items: center; justify-content: space-between; margin-bottom: 24px; }
+  h1 { font-size: 20px; font-weight: 600; margin: 0; }
+  .subtitle { color: var(--text-secondary); font-size: 13px; margin-top: 4px; }
+  form { display: flex; gap: 8px; }
+  input { background: var(--surface); color: var(--text-primary); border: 1px solid var(--border); border-radius: 8px; padding: 8px 12px; font: inherit; font-size: 14px; width: 220px; }
+  button { background: var(--text-primary); color: var(--page); border: 0; border-radius: 8px; padding: 8px 14px; font: inherit; font-size: 14px; font-weight: 600; cursor: pointer; }
+  .notice { color: var(--text-secondary); font-size: 14px; padding: 48px 0; text-align: center; }
+  .notice.error { color: var(--text-primary); }
+  .notice.error::before { content: "\26A0  "; color: var(--critical); }
+  .tiles { display: grid; grid-template-columns: repeat(auto-fit, minmax(160px, 1fr)); gap: 12px; margin-bottom: 16px; }
+  .tile, .card { background: var(--surface); border: 1px solid var(--border); border-radius: 12px; }
+  .tile { padding: 16px; }
+  .tile .label { color: var(--text-secondary); font-size: 13px; }
+  .tile .value { font-size: 28px; font-weight: 600; margin-top: 6px; }
+  .card { padding: 20px; margin-bottom: 16px; }
+  .card h2 { font-size: 15px; font-weight: 600; margin: 0 0 4px; }
+  .legend { display: flex; gap: 16px; color: var(--text-secondary); font-size: 13px; margin: 8px 0 16px; }
+  .legend span::before { content: ""; display: inline-block; width: 10px; height: 10px; border-radius: 3px; margin-right: 6px; vertical-align: -1px; background: var(--swatch); }
+  .chart { position: relative; display: grid; grid-template-columns: 36px 1fr; gap: 8px; }
+  .y-axis { display: flex; flex-direction: column; justify-content: space-between; align-items: flex-end; color: var(--text-secondary); font-size: 12px; font-variant-numeric: tabular-nums; height: 180px; }
+  .plot { position: relative; height: 180px; border-bottom: 1px solid var(--axis); background-image: linear-gradient(var(--grid) 1px, transparent 1px); background-size: 100% 50%; display: flex; align-items: flex-end; gap: 4px; }
+  .bar { flex: 1; height: 100%; display: flex; flex-direction: column; justify-content: flex-end; gap: 2px; cursor: default; }
+  .bar .seg { width: 100%; }
+  .bar .seg:first-child { border-radius: 4px 4px 0 0; }
+  .bar:hover .seg { filter: brightness(1.2); }
+  .x-axis { grid-column: 2; display: flex; justify-content: space-between; color: var(--text-secondary); font-size: 12px; font-variant-numeric: tabular-nums; margin-top: 6px; }
+  .tooltip { position: absolute; pointer-events: none; background: #262626; border: 1px solid var(--border); border-radius: 8px; padding: 8px 10px; font-size: 13px; white-space: nowrap; display: none; z-index: 2; }
+  .tooltip .t-title { color: var(--text-secondary); margin-bottom: 4px; }
+  table { width: 100%; border-collapse: collapse; font-size: 13px; }
+  th { text-align: left; color: var(--text-secondary); font-weight: 500; padding: 8px; border-bottom: 1px solid var(--grid); }
+  td { padding: 8px; border-bottom: 1px solid var(--grid); font-variant-numeric: tabular-nums; }
+  .badge { display: inline-block; padding: 2px 8px; border-radius: 999px; font-size: 12px; border: 1px solid var(--border); }
+  .badge.allowed::before { content: "\2713  "; color: var(--series-allowed); }
+  .badge.blocked::before, .badge.rate_limited::before, .badge.upstream_error::before { content: "\2715  "; color: var(--series-blocked); }
+  .hidden { display: none; }
+</style>
+</head>
+<body>
+<main>
+  <header>
+    <div>
+      <h1>LLM Security Gateway</h1>
+      <div class="subtitle">Last 24 hours for your API key. Refreshes every 10 seconds.</div>
+    </div>
+    <form id="key-form">
+      <input id="key-input" type="password" placeholder="Enter your API key" autocomplete="off" aria-label="API key">
+      <button type="submit">View</button>
+    </form>
+  </header>
+
+  <div id="notice" class="notice">Enter your API key to view your traffic.</div>
+
+  <section id="content" class="hidden">
+    <div class="tiles">
+      <div class="tile"><div class="label">Total requests</div><div class="value" id="t-total">0</div></div>
+      <div class="tile"><div class="label">Blocked (injection)</div><div class="value" id="t-blocked">0</div></div>
+      <div class="tile"><div class="label">Rate limited</div><div class="value" id="t-limited">0</div></div>
+      <div class="tile"><div class="label">PII items redacted</div><div class="value" id="t-pii">0</div></div>
+      <div class="tile"><div class="label">p95 latency</div><div class="value" id="t-p95">0 ms</div></div>
+    </div>
+
+    <div class="card">
+      <h2>Requests per hour</h2>
+      <div class="legend">
+        <span style="--swatch: var(--series-allowed)">Allowed</span>
+        <span style="--swatch: var(--series-blocked)">Blocked or rate limited</span>
+      </div>
+      <div class="chart">
+        <div class="y-axis"><span id="y-max">0</span><span id="y-mid">0</span><span>0</span></div>
+        <div class="plot" id="plot" role="img" aria-label="Requests per hour, allowed and blocked"></div>
+        <div class="x-axis" id="x-axis"></div>
+        <div class="tooltip" id="tooltip"></div>
+      </div>
+    </div>
+
+    <div class="card">
+      <h2>Recent requests</h2>
+      <table>
+        <thead><tr><th>Time</th><th>Action</th><th>Model</th><th>Injection score</th><th>PII redacted</th><th>Status</th><th>Latency</th></tr></thead>
+        <tbody id="events"></tbody>
+      </table>
+    </div>
+  </section>
+</main>
+<script src="/dashboard.js"></script>
+</body>
+</html>
