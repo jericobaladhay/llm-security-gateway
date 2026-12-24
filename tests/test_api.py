@@ -1,6 +1,7 @@
 from fastapi.testclient import TestClient
 
 import llm_security_gateway.main as gateway
+from llm_security_gateway import ratelimit
 
 client = TestClient(gateway.app)
 
@@ -108,3 +109,20 @@ def test_clients_only_see_their_own_audit_events(monkeypatch):
     client.post("/v1/chat/completions", json=chat_body("Hello"), headers=JUAN)
 
     assert client.get("/v1/audit/recent", headers=PEDRO).json() == []
+
+
+def test_rate_limit_returns_429_and_is_audited(monkeypatch):
+    fake_llm(monkeypatch)
+    monkeypatch.setattr(ratelimit, "limiter", ratelimit.RateLimiter(limit=2))
+
+    responses = [
+        client.post("/v1/chat/completions", json=chat_body("Hi"), headers=JUAN)
+        for _ in range(3)
+    ]
+
+    assert [r.status_code for r in responses] == [200, 200, 429]
+    assert responses[1].headers["X-RateLimit-Remaining"] == "0"
+    assert "Retry-After" in responses[2].headers
+
+    events = client.get("/v1/audit/recent", headers=JUAN).json()
+    assert events[0]["action"] == "rate_limited"

@@ -2,17 +2,15 @@ import time
 from typing import Literal
 
 import httpx
-from dotenv import load_dotenv
 from fastapi import Depends, FastAPI, HTTPException, Query, Response
 from pydantic import BaseModel
 
 from llm_security_gateway import audit
 from llm_security_gateway.auth import require_api_key
 from llm_security_gateway.proxy import forward_chat
+from llm_security_gateway.ratelimit import enforce_rate_limit
 from llm_security_gateway.security.injection import scan
 from llm_security_gateway.security.pii import redact
-
-load_dotenv()
 
 app = FastAPI(title="LLM Security Gateway", version="0.1.0")
 
@@ -41,7 +39,7 @@ async def health() -> dict:
 async def chat_completions(
     req: ChatRequest,
     response: Response,
-    client: str = Depends(require_api_key),
+    client: str = Depends(enforce_rate_limit),
 ) -> dict:
     start = time.perf_counter()
 
