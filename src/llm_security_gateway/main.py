@@ -1,12 +1,18 @@
+import time
 from typing import Literal
 
 import httpx
-from fastapi import FastAPI, HTTPException, Response
+from dotenv import load_dotenv
+from fastapi import Depends, FastAPI, HTTPException, Query, Response
 from pydantic import BaseModel
 
+from llm_security_gateway import audit
+from llm_security_gateway.auth import require_api_key
 from llm_security_gateway.proxy import forward_chat
 from llm_security_gateway.security.injection import scan
 from llm_security_gateway.security.pii import redact
+
+load_dotenv()
 
 app = FastAPI(title="LLM Security Gateway", version="0.1.0")
 
@@ -22,13 +28,23 @@ class ChatRequest(BaseModel):
     temperature: float | None = None
 
 
+def _elapsed_ms(start: float) -> float:
+    return (time.perf_counter() - start) * 1000
+
+
 @app.get("/health")
 async def health() -> dict:
     return {"status": "ok"}
 
 
 @app.post("/v1/chat/completions")
-async def chat_completions(req: ChatRequest, response: Response) -> dict:
+async def chat_completions(
+    req: ChatRequest,
+    response: Response,
+    client: str = Depends(require_api_key),
+) -> dict:
+    start = time.perf_counter()
+
     # 1. Block prompt injection. System messages come from the app, so only
     #    user and assistant messages (which a client can fake) are scanned.
     worst_score = 0.0
@@ -38,6 +54,9 @@ async def chat_completions(req: ChatRequest, response: Response) -> dict:
         result = scan(message.content)
         worst_score = max(worst_score, result.score)
         if result.blocked:
+            audit.log_event(
+                client, req.model, "blocked", result.score, 0, 403, _elapsed_ms(start)
+            )
             raise HTTPException(
                 status_code=403,
                 detail={
@@ -60,8 +79,41 @@ async def chat_completions(req: ChatRequest, response: Response) -> dict:
     payload = req.model_dump(exclude_none=True)
     payload["stream"] = False  # streaming comes in a later version
     try:
-        return await forward_chat(payload)
+        reply = await forward_chat(payload)
     except httpx.HTTPStatusError as e:
-        raise HTTPException(status_code=e.response.status_code, detail=e.response.text)
+        status = e.response.status_code
+        audit.log_event(
+            client,
+            req.model,
+            "upstream_error",
+            worst_score,
+            pii_total,
+            status,
+            _elapsed_ms(start),
+        )
+        raise HTTPException(status_code=status, detail=e.response.text)
     except httpx.RequestError:
+        audit.log_event(
+            client,
+            req.model,
+            "upstream_error",
+            worst_score,
+            pii_total,
+            502,
+            _elapsed_ms(start),
+        )
         raise HTTPException(status_code=502, detail="Upstream LLM is unreachable")
+
+    audit.log_event(
+        client, req.model, "allowed", worst_score, pii_total, 200, _elapsed_ms(start)
+    )
+    return reply
+
+
+@app.get("/v1/audit/recent")
+async def audit_recent(
+    limit: int = Query(20, ge=1, le=100),
+    client: str = Depends(require_api_key),
+) -> list[dict]:
+    """Return the calling client's most recent audit events."""
+    return audit.recent_events(client, limit)
